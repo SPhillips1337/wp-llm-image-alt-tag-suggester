@@ -1,0 +1,20 @@
+# Ignore the original plugin source directory
+src/
+
+# Ignore development artifacts and project management files
+PLAN.md
+project.json
+
+# IDE and OS generated files
+.idea/
+.vscode/
+*.log
+*.bak
+*~
+Thumbs.db
+.DS_Store
+
+# WordPress specific ignores (if this were a full WP install)
+# wp-config.php
+# wp-content/uploads/
+# debug.log
