@@ -30,6 +30,8 @@ Features:
 3.  Activate the "LLM Image Alt Tag Suggester" plugin through the 'Plugins' menu in WordPress.
 4.  Go to Tools -> LLM Image Alt Tag Suggester.
 5.  Configure your preferred LLM provider (Ollama, OpenAI, Gemini) and API keys in the plugin settings.
-6.  Optionally enable vision support for models that offer it.
-7.  Click "Scan for Images Now" to populate the list of images needing attention.
-8.  Start generating and applying alt/title tag suggestions!
+6.  If you are using Ollama, you can also specify a vision model to use for image analysis.
+7.  Set the public URL of your blog.
+8.  Optionally enable vision support for models that offer it.
+9.  Click "Scan for Images Now" to populate the list of images needing attention.
+10. Start generating and applying alt/title tag suggestions!

@@ -96,6 +96,12 @@ class LLM_Image_Alt_Tag_Suggester {
             'sanitize_callback' => 'sanitize_text_field',
             'default' => 'mistral-nemo:latest'
         ]);
+
+        register_setting( 'liats_settings_group', 'liats_ollama_vision_model', [
+            'type' => 'string',
+            'sanitize_callback' => 'sanitize_text_field',
+            'default' => 'qwen2.5vl:latest'
+        ]);
         
         register_setting( 'liats_settings_group', 'liats_openai_api_key', [
             'type' => 'string',
@@ -133,6 +139,12 @@ class LLM_Image_Alt_Tag_Suggester {
             'default' => 'gemini-pro'
         ]);
 
+        register_setting( 'liats_settings_group', 'liats_blog_url', [
+            'type' => 'string',
+            'sanitize_callback' => 'sanitize_text_field',
+            'default' => 'https://your-public-blog-url.com'
+        ]);
+
         // New setting for vision model support
         register_setting( 'liats_settings_group', 'liats_enable_vision', [
             'type' => 'boolean',
@@ -167,6 +179,14 @@ class LLM_Image_Alt_Tag_Suggester {
             'liats_ollama_model',
             'Ollama Model Name',
             [ $this, 'render_model_field' ],
+            'llm-image-alt-tag-suggester',
+            'liats_settings_section'
+        );
+
+        add_settings_field(
+            'liats_ollama_vision_model',
+            'Ollama Vision Model Name',
+            [ $this, 'render_vision_model_field' ],
             'llm-image-alt-tag-suggester',
             'liats_settings_section'
         );
@@ -220,6 +240,14 @@ class LLM_Image_Alt_Tag_Suggester {
         );
 
         add_settings_field(
+            'liats_blog_url',
+            'Public Blog URL',
+            [ $this, 'render_blog_url_field' ],
+            'llm-image-alt-tag-suggester',
+            'liats_settings_section'
+        );
+
+        add_settings_field(
             'liats_enable_vision',
             'Enable Vision Support',
             [ $this, 'render_enable_vision_field' ],
@@ -248,6 +276,12 @@ class LLM_Image_Alt_Tag_Suggester {
         $model = get_option('liats_ollama_model', 'mistral-nemo:latest');
         echo '<input type="text" name="liats_ollama_model" value="' . esc_attr( $model ) . '" class="regular-text">';
         echo '<p class="description">Name of the Ollama model to use</p>';
+    }
+
+    public function render_vision_model_field() {
+        $model = get_option('liats_ollama_vision_model', 'qwen2.5vl:latest');
+        echo '<input type="text" name="liats_ollama_vision_model" value="' . esc_attr( $model ) . '" class="regular-text">';
+        echo '<p class="description">Name of the Ollama vision model to use</p>';
     }
     
     public function render_openai_key_field() {
@@ -294,6 +328,12 @@ class LLM_Image_Alt_Tag_Suggester {
         echo '<option value="gemini-1.5-pro"' . selected($model, 'gemini-1.5-pro', false) . '>Gemini 1.5 Pro</option>';
         echo '<option value="gemini-1.5-flash"' . selected($model, 'gemini-1.5-flash', false) . '>Gemini 1.5 Flash</option>';
         echo '</select>';
+    }
+
+    public function render_blog_url_field() {
+        $url = get_option('liats_blog_url', 'https://your-public-blog-url.com');
+        echo '<input type="text" name="liats_blog_url" value="' . esc_attr( $url ) . '" class="regular-text">';
+        echo '<p class="description">The public URL of your blog. This is used to fetch images.</p>';
     }
 
     public function render_enable_vision_field() {
@@ -705,6 +745,7 @@ class LLM_Image_Alt_Tag_Suggester {
     }
 
     private function get_image_meta_suggestion($image_data) {
+        $log_file = plugin_dir_path(__FILE__) . 'debug.log';
         // Get provider and settings
         $provider = get_option('liats_llm_provider', 'ollama');
         $enable_vision = get_option('liats_enable_vision', false);
@@ -714,6 +755,10 @@ class LLM_Image_Alt_Tag_Suggester {
         $user_prompt_text = "Context from the article: " . ($image_data->context_text ? $image_data->context_text : 'No specific text context available.') . "\nImage URL: " . $image_data->image_url;
 
         $image_url = $image_data->image_url;
+
+        // Replace local URL with public URL
+        $blog_url = get_option('liats_blog_url', 'https://your-public-blog-url.com');
+        $image_url = str_replace('http://blog.stephenphillips.co.uk', $blog_url, $image_url);
 
         // Call the appropriate LLM provider
         switch ($provider) {
@@ -737,6 +782,17 @@ class LLM_Image_Alt_Tag_Suggester {
             return $response;
         }
 
+        // Extract the JSON from the response
+
+        // Extract the JSON from the response
+
+
+        // Extract the JSON from the response
+        preg_match('/```json\n(\{.*\})\n```/s', $response, $matches);
+        if (isset($matches[1])) {
+            $response = $matches[1];
+        }
+
         $decoded_response = json_decode($response, true);
         if (json_last_error() === JSON_ERROR_NONE && isset($decoded_response['alt_text']) && isset($decoded_response['title_text'])) {
             return $decoded_response;
@@ -746,13 +802,39 @@ class LLM_Image_Alt_Tag_Suggester {
     }
 
     private function call_ollama($system_prompt, $user_prompt_text, $image_url, $enable_vision) {
-        $host = get_option('liats_ollama_host', 'http://192.168.1.2:11434');
-        $model = get_option('liats_ollama_model', 'mistral-nemo:latest');
+        $host = get_option('liats_ollama_host', 'https://michigan-registered-descriptions-debian.trycloudflare.com/');
+        if ($enable_vision) {
+            $model = get_option('liats_ollama_vision_model', 'qwen2.5vl:latest');
+        } else {
+            $model = get_option('liats_ollama_model', 'mistral-nemo:latest');
+        }
+
+        // Check if the model exists
+        $tags_response = wp_remote_get(rtrim($host, '/') . '/api/tags');
+        if (is_wp_error($tags_response)) {
+            return new WP_Error('ollama_error', 'Cannot connect to Ollama at ' . $host . '. Error: ' . $tags_response->get_error_message());
+        }
+        $tags_body = wp_remote_retrieve_body($tags_response);
+        $tags_data = json_decode($tags_body, true);
+        $model_exists = false;
+        if (isset($tags_data['models'])) {
+            foreach ($tags_data['models'] as $model_data) {
+                if ($model_data['name'] === $model) {
+                    $model_exists = true;
+                    break;
+                }
+            }
+        }
+        if (!$model_exists) {
+            return new WP_Error('ollama_error', "Model '" . $model . "' not found on the Ollama server.");
+        }
+
         $api_url = rtrim($host, '/') . '/api/generate';
 
         $body_data = [
             'model' => $model,
-            'prompt' => $system_prompt . "\n\n" . $user_prompt_text,
+            'prompt' => $user_prompt_text,
+            'system' => $system_prompt,
             'stream' => false
         ];
 
@@ -777,13 +859,8 @@ class LLM_Image_Alt_Tag_Suggester {
         }
 
         $body = wp_remote_retrieve_body($response);
-        $data = json_decode($body, true);
         
-        if (isset($data['response'])) {
-            return $data['response'];
-        }
-        
-        return new WP_Error('ollama_parse', 'Could not parse Ollama response: ' . $body);
+        return $body;
     }
 
     private function call_openai($system_prompt, $user_prompt_text, $image_url, $enable_vision) {
@@ -1250,397 +1327,6 @@ class LLM_Image_Alt_Tag_Suggester {
         } else {
             wp_send_json_success(['processed' => $processed_count]);
         }
-    }
-}
-
-    /**
-     * Handle the AJAX request to get a redirect suggestion from the LLM.
-     */
-    public function handle_llm_suggestion_ajax() {
-        check_ajax_referer('lar_ajax_nonce', 'nonce');
-
-        if ( ! current_user_can('manage_options') ) {
-            wp_send_json_error( 'Permission denied.', 403 );
-        }
-        
-        $source_url = isset($_POST['source_url']) ? sanitize_text_field(wp_unslash($_POST['source_url'])) : '';
-        if ( empty($source_url) ) {
-            wp_send_json_error( 'Source URL is missing.', 400 );
-        }
-
-        $suggestion = $this->get_llm_suggestion($source_url);
-        
-        if (is_wp_error($suggestion)) {
-            wp_send_json_error($suggestion->get_error_message());
-        } elseif ($suggestion) {
-            wp_send_json_success(['suggestion' => $suggestion]);
-        } else {
-            wp_send_json_error('No valid suggestion received from LLM.');
-        }
-    }
-
-    private function get_llm_suggestion($source_url) {
-        // Get provider and settings
-        $provider = get_option('lar_llm_provider', 'ollama');
-        
-        // Prepare the prompt
-        $site_url = get_site_url();
-        $pages = get_pages(['parent' => 0]);
-        $potential_targets = [$site_url . '/'];
-        foreach ($pages as $page) {
-            $potential_targets[] = get_permalink($page->ID);
-        }
-        $potential_targets[] = $site_url . '/news/';
-        $potential_targets[] = $site_url . '/events/';
-        $potential_targets = array_unique($potential_targets);
-        $potential_targets_list = implode("\n", $potential_targets);
-
-        $system_prompt = "You are a WordPress redirect assistant for {$site_url}. Analyze a 404 URL and suggest the most relevant redirect target from the available pages. Return only the URL, nothing else.";
-        $user_prompt = "404 URL: {$site_url}{$source_url}\n\nAvailable pages:\n{$potential_targets_list}\n\nBest redirect target:";
-
-        // Call the appropriate LLM provider
-        switch ($provider) {
-            case 'ollama':
-                $response = $this->call_ollama($system_prompt, $user_prompt);
-                break;
-            case 'openai':
-                $response = $this->call_openai($system_prompt, $user_prompt);
-                break;
-            case 'openrouter':
-                $response = $this->call_openrouter($system_prompt, $user_prompt);
-                break;
-            case 'gemini':
-                $response = $this->call_gemini($system_prompt, $user_prompt);
-                break;
-            default:
-                return new WP_Error('invalid_provider', 'Invalid LLM provider: ' . $provider);
-        }
-
-        if (is_wp_error($response)) {
-            return $response;
-        }
-
-        $suggested_url = trim($response);
-        if (!filter_var($suggested_url, FILTER_VALIDATE_URL)) {
-            return new WP_Error('invalid_url', 'LLM returned invalid URL: ' . $suggested_url);
-        }
-        
-        return $suggested_url;
-    }
-
-    private function call_ollama($system_prompt, $user_prompt) {
-        $host = get_option('lar_ollama_host', 'http://192.168.1.2:11434');
-        $model = get_option('lar_ollama_model', 'mistral-nemo:latest');
-        $api_url = rtrim($host, '/') . '/api/generate';
-
-        $response = wp_remote_post($api_url, [
-            'headers' => ['Content-Type' => 'application/json'],
-            'body' => json_encode([
-                'model' => $model,
-                'prompt' => $system_prompt . "\n\n" . $user_prompt,
-                'stream' => false
-            ]),
-            'timeout' => 30,
-        ]);
-
-        if (is_wp_error($response)) {
-            return new WP_Error('ollama_error', 'Cannot connect to Ollama at ' . $host . '. Error: ' . $response->get_error_message());
-        }
-
-        $body = wp_remote_retrieve_body($response);
-        $data = json_decode($body, true);
-        
-        if (isset($data['response'])) {
-            return $data['response'];
-        }
-        
-        return new WP_Error('ollama_parse', 'Could not parse Ollama response');
-    }
-
-    private function call_openai($system_prompt, $user_prompt) {
-        $api_key = get_option('lar_openai_api_key');
-        $model = get_option('lar_openai_model', 'gpt-3.5-turbo');
-        if (empty($api_key)) {
-            return new WP_Error('openai_key', 'OpenAI API key not set');
-        }
-
-        $response = wp_remote_post('https://api.openai.com/v1/chat/completions', [
-            'headers' => [
-                'Content-Type' => 'application/json',
-                'Authorization' => 'Bearer ' . $api_key
-            ],
-            'body' => json_encode([
-                'model' => $model,
-                'messages' => [
-                    ['role' => 'system', 'content' => $system_prompt],
-                    ['role' => 'user', 'content' => $user_prompt]
-                ],
-                'max_tokens' => 100
-            ]),
-            'timeout' => 30,
-        ]);
-
-        if (is_wp_error($response)) {
-            return new WP_Error('openai_error', 'OpenAI API failed: ' . $response->get_error_message());
-        }
-
-        $body = wp_remote_retrieve_body($response);
-        $data = json_decode($body, true);
-        
-        if (isset($data['choices'][0]['message']['content'])) {
-            return $data['choices'][0]['message']['content'];
-        }
-        
-        return new WP_Error('openai_parse', 'Could not parse OpenAI response');
-    }
-
-    private function call_openrouter($system_prompt, $user_prompt) {
-        $api_key = get_option('lar_openrouter_api_key');
-        $model = get_option('lar_openrouter_model', 'meta-llama/llama-3.3-70b-instruct:free');
-        if (empty($api_key)) {
-            return new WP_Error('openrouter_key', 'OpenRouter API key not set');
-        }
-
-        $response = wp_remote_post('https://openrouter.ai/api/v1/chat/completions', [
-            'headers' => [
-                'Content-Type' => 'application/json',
-                'Authorization' => 'Bearer ' . $api_key,
-                'HTTP-Referer' => get_site_url(),
-                'X-Title' => 'LLM Auto Redirect'
-            ],
-            'body' => json_encode([
-                'model' => $model,
-                'messages' => [
-                    ['role' => 'system', 'content' => $system_prompt],
-                    ['role' => 'user', 'content' => $user_prompt]
-                ]
-            ]),
-            'timeout' => 30,
-        ]);
-
-        if (is_wp_error($response)) {
-            return new WP_Error('openrouter_error', 'OpenRouter API failed: ' . $response->get_error_message());
-        }
-
-        $response_code = wp_remote_retrieve_response_code($response);
-        $body = wp_remote_retrieve_body($response);
-        $data = json_decode($body, true);
-        
-        // Log response for debugging
-        error_log('OpenRouter Response Code: ' . $response_code);
-        error_log('OpenRouter Response Body: ' . $body);
-        
-        if ($response_code !== 200) {
-            $error_msg = isset($data['error']['message']) ? $data['error']['message'] : 'HTTP ' . $response_code;
-            return new WP_Error('openrouter_http', 'OpenRouter API error: ' . $error_msg);
-        }
-        
-        if (isset($data['choices'][0]['message']['content'])) {
-            return $data['choices'][0]['message']['content'];
-        }
-        
-        return new WP_Error('openrouter_parse', 'Could not parse OpenRouter response. Response: ' . substr($body, 0, 200));
-    }
-
-    private function call_gemini($system_prompt, $user_prompt) {
-        $api_key = get_option('lar_gemini_api_key');
-        $model = get_option('lar_gemini_model', 'gemini-pro');
-        if (empty($api_key)) {
-            return new WP_Error('gemini_key', 'Gemini API key not set');
-        }
-
-        $response = wp_remote_post('https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent?key=' . $api_key, [
-            'headers' => ['Content-Type' => 'application/json'],
-            'body' => json_encode([
-                'contents' => [[
-                    'parts' => [['text' => $user_prompt]]
-                ]],
-                'systemInstruction' => [
-                    'parts' => [['text' => $system_prompt]]
-                ]
-            ]),
-            'timeout' => 30,
-        ]);
-
-        if (is_wp_error($response)) {
-            return new WP_Error('gemini_error', 'Gemini API failed: ' . $response->get_error_message());
-        }
-
-        $body = wp_remote_retrieve_body($response);
-        $data = json_decode($body, true);
-        
-        if (isset($data['candidates'][0]['content']['parts'][0]['text'])) {
-            return $data['candidates'][0]['content']['parts'][0]['text'];
-        }
-        
-        return new WP_Error('gemini_parse', 'Could not parse Gemini response');
-    }
-
-    /**
-     * Handle the AJAX request to create the redirect in the Redirection plugin.
-     */
-    public function handle_create_redirect_ajax() {
-        check_ajax_referer('lar_ajax_nonce', 'nonce');
-
-        if ( ! current_user_can('manage_options') ) {
-            wp_send_json_error( 'Permission denied.', 403 );
-        }
-        
-        // Make sure the function from the Redirection plugin exists
-        if ( ! class_exists( 'Red_Item' ) ) {
-            wp_send_json_error( 'The Redirection plugin classes are not available.', 500 );
-        }
-
-        $source_url = isset($_POST['source_url']) ? sanitize_text_field(wp_unslash($_POST['source_url'])) : '';
-        $target_url = isset($_POST['target_url']) ? esc_url_raw(wp_unslash($_POST['target_url'])) : '';
-
-        if ( empty($source_url) || empty($target_url) ) {
-            wp_send_json_error( 'Source or Target URL is missing.', 400 );
-        }
-        
-        // Use the Redirection plugin's API to create the redirect
-        $result = Red_Item::create( [
-            'url'           => $source_url,
-            'action_data'   => ['url' => $target_url],
-            'match_type'    => 'url',
-            'action_type'   => 'url',
-            'action_code'   => 301,
-            'group_id'      => 1,
-        ] );
-
-        if ($result && !is_wp_error($result)) {
-            // Also, let's delete the 404 log entry for this URL
-            global $wpdb;
-            $wpdb->delete( "{$wpdb->prefix}redirection_404", [ 'url' => $source_url ] );
-            wp_send_json_success( ['message' => 'Redirect created successfully!'] );
-        } else {
-            $error_msg = is_wp_error($result) ? $result->get_error_message() : 'Unknown error';
-            wp_send_json_error( 'Failed to create redirect: ' . $error_msg, 500 );
-        }
-    }
-
-    public function handle_bulk_process_ajax() {
-        check_ajax_referer('lar_ajax_nonce', 'nonce');
-        
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Permission denied.', 403);
-        }
-        
-        // Set longer time limit for bulk processing
-        if (function_exists('set_time_limit')) {
-            set_time_limit(300); // 5 minutes
-        }
-        
-        global $wpdb;
-        $log_table = $wpdb->prefix . 'redirection_404';
-        $redirect_table = $wpdb->prefix . 'redirection_items';
-        
-        // Get batch parameters
-        $batch_size = isset($_POST['batch_size']) ? intval($_POST['batch_size']) : 10;
-        $offset = isset($_POST['offset']) ? intval($_POST['offset']) : 0;
-        
-        // Get all 404s without redirects
-        $all_query = "SELECT DISTINCT l.url FROM {$log_table} l LEFT JOIN {$redirect_table} r ON l.url = r.url WHERE r.id IS NULL LIMIT {$batch_size} OFFSET {$offset}";
-        $all_results = $wpdb->get_results($all_query);
-        
-        // Get total count for progress
-        $total_query = "SELECT COUNT(DISTINCT l.url) as total FROM {$log_table} l LEFT JOIN {$redirect_table} r ON l.url = r.url WHERE r.id IS NULL";
-        $total_count = $wpdb->get_var($total_query);
-        
-        if (empty($all_results)) {
-            wp_send_json_success([
-                'processed' => 0, 
-                'created' => 0, 
-                'total' => $total_count,
-                'offset' => $offset,
-                'complete' => true,
-                'message' => 'No more 404s to process'
-            ]);
-        }
-        
-        // Filter out ignored URLs
-        $urls_to_process = array_filter($all_results, function($row) {
-            return !$this->should_ignore_url($row->url);
-        });
-        
-        $processed = 0;
-        $created = 0;
-        $errors = [];
-        $debug = [];
-        
-        foreach ($urls_to_process as $row) {
-            try {
-                $debug[] = "Processing: {$row->url}";
-                
-                // Check memory usage
-                $memory_mb = memory_get_usage(true) / 1024 / 1024;
-                if ($memory_mb > 400) {
-                    $errors[] = "Memory limit approaching ({$memory_mb}MB) - stopping batch";
-                    break;
-                }
-                
-                $suggestion = $this->get_llm_suggestion($row->url);
-                
-                if (is_wp_error($suggestion)) {
-                    $debug[] = "LLM error for {$row->url}: " . $suggestion->get_error_message();
-                } elseif ($suggestion && $suggestion !== home_url('/')) {
-                    $debug[] = "LLM suggestion for {$row->url}: " . $suggestion;
-                    // Create redirect
-                    if (class_exists('Red_Item')) {
-                        $result = Red_Item::create([
-                            'url' => $row->url,
-                            'action_data' => ['url' => $suggestion],
-                            'match_type' => 'url',
-                            'action_type' => 'url',
-                            'action_code' => 301,
-                            'group_id' => 1,
-                        ]);
-                        
-                        if ($result && !is_wp_error($result)) {
-                            $wpdb->delete("{$wpdb->prefix}redirection_404", ['url' => $row->url]);
-                            $created++;
-                            $debug[] = "Created redirect: {$row->url} -> {$suggestion}";
-                        } else {
-                            $error_msg = is_wp_error($result) ? $result->get_error_message() : 'Unknown error';
-                            $errors[] = "Failed to create redirect for {$row->url}: {$error_msg}";
-                        }
-                    } else {
-                        $errors[] = "Red_Item class not available";
-                        break;
-                    }
-                } else {
-                    $debug[] = "Skipped {$row->url} - no valid suggestion or homepage redirect";
-                }
-                
-                $processed++;
-                
-                // Add small delay to prevent overwhelming the LLM
-                usleep(500000); // 0.5 second
-                
-            } catch (Exception $e) {
-                $errors[] = "Error processing {$row->url}: " . $e->getMessage();
-                $debug[] = "Exception for {$row->url}: " . $e->getMessage();
-            }
-        }
-        
-        $new_offset = $offset + $batch_size;
-        $complete = $new_offset >= $total_count;
-        
-        $response = [
-            'processed' => $processed,
-            'created' => $created,
-            'total' => $total_count,
-            'offset' => $new_offset,
-            'complete' => $complete,
-            'progress' => round(($new_offset / $total_count) * 100, 1),
-            'debug' => $debug
-        ];
-        
-        if (!empty($errors)) {
-            $response['errors'] = $errors;
-        }
-        
-        wp_send_json_success($response);
     }
 }
 
