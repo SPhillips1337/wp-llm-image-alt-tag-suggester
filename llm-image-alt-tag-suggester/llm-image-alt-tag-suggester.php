@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       LLM Image Alt Tag Suggester
  * Description:       Uses AI to scan for images without alt tags and suggests descriptive alt text and titles.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Author:            Gemini
  * License:           GPL-2.0+
  * License URI:       http://www.gnu.org/licenses/gpl-2.0.txt
@@ -259,6 +259,7 @@ class LLM_Image_Alt_Tag_Suggester {
     public function render_provider_field() {
         $provider = get_option('liats_llm_provider', 'ollama');
         echo '<select name="liats_llm_provider">';
+        echo '<option value="test"' . selected($provider, 'test', false) . '>Test Mode (for debugging)</option>';
         echo '<option value="ollama"' . selected($provider, 'ollama', false) . '>Ollama (Local)</option>';
         echo '<option value="openai"' . selected($provider, 'openai', false) . '>OpenAI</option>';
         echo '<option value="openrouter"' . selected($provider, 'openrouter', false) . '>OpenRouter</option>';
@@ -721,34 +722,40 @@ class LLM_Image_Alt_Tag_Suggester {
             wp_send_json_error( 'Image data not found.', 404 );
         }
 
-        $suggestion = $this->get_image_meta_suggestion($image_data);
-        
-        if (is_wp_error($suggestion)) {
-            wp_send_json_error($suggestion->get_error_message());
-        } elseif ($suggestion) {
-            // Update the database with the suggestion
-            $wpdb->update(
-                $table_name,
-                [
-                    'suggested_alt' => $suggestion['alt_text'],
-                    'suggested_title' => $suggestion['title_text'],
-                    'status' => 'suggested'
-                ],
-                ['id' => $id],
-                ['%s', '%s', '%s'],
-                ['%d']
-            );
-            wp_send_json_success($suggestion);
-        } else {
-            wp_send_json_error('No valid suggestion received from LLM.');
+        try {
+            $suggestion = $this->get_image_meta_suggestion($image_data);
+            
+            if (is_wp_error($suggestion)) {
+                wp_send_json_error($suggestion->get_error_message());
+            } elseif ($suggestion) {
+                // Update the database with the suggestion
+                $wpdb->update(
+                    $table_name,
+                    [
+                        'suggested_alt' => $suggestion['alt_text'],
+                        'suggested_title' => $suggestion['title_text'],
+                        'status' => 'suggested'
+                    ],
+                    ['id' => $id],
+                    ['%s', '%s', '%s'],
+                    ['%d']
+                );
+                wp_send_json_success($suggestion);
+            } else {
+                wp_send_json_error('No valid suggestion received from LLM.');
+            }
+        } catch (Exception $e) {
+            wp_send_json_error('Error: ' . $e->getMessage());
         }
     }
 
     private function get_image_meta_suggestion($image_data) {
-        $log_file = plugin_dir_path(__FILE__) . 'debug.log';
         // Get provider and settings
         $provider = get_option('liats_llm_provider', 'ollama');
         $enable_vision = get_option('liats_enable_vision', false);
+        
+        error_log('LLM Provider: ' . $provider);
+        error_log('Enable Vision: ' . ($enable_vision ? 'true' : 'false'));
         
         // Prepare the prompt
         $system_prompt = "You are an expert in SEO and accessibility. Generate a descriptive alt text and a concise, relevant title for the given image based on its content and the context in which it appears. Provide the response in JSON format: {\"alt_text\": \"...\", \"title_text\": \"...\"}.";
@@ -762,6 +769,10 @@ class LLM_Image_Alt_Tag_Suggester {
 
         // Call the appropriate LLM provider
         switch ($provider) {
+            case 'test':
+                // Test mode - return dummy data
+                $response = '{"alt_text": "Test alt text for debugging", "title_text": "Test title"}';
+                break;
             case 'ollama':
                 $response = $this->call_ollama($system_prompt, $user_prompt_text, $image_url, $enable_vision);
                 break;
@@ -779,8 +790,11 @@ class LLM_Image_Alt_Tag_Suggester {
         }
 
         if (is_wp_error($response)) {
+            error_log('LLM Error: ' . $response->get_error_message());
             return $response;
         }
+
+        error_log('LLM Response: ' . $response);
 
         // Extract the JSON from the response
 
@@ -802,7 +816,7 @@ class LLM_Image_Alt_Tag_Suggester {
     }
 
     private function call_ollama($system_prompt, $user_prompt_text, $image_url, $enable_vision) {
-        $host = get_option('liats_ollama_host', 'https://michigan-registered-descriptions-debian.trycloudflare.com/');
+        $host = get_option('liats_ollama_host', 'http://192.168.1.2:11434');
         if ($enable_vision) {
             $model = get_option('liats_ollama_vision_model', 'qwen2.5vl:latest');
         } else {
@@ -810,9 +824,17 @@ class LLM_Image_Alt_Tag_Suggester {
         }
 
         // Check if the model exists
-        $tags_response = wp_remote_get(rtrim($host, '/') . '/api/tags');
+        $tags_response = wp_remote_get(rtrim($host, '/') . '/api/tags', array(
+            'timeout' => 10,
+            'sslverify' => false
+        ));
         if (is_wp_error($tags_response)) {
             return new WP_Error('ollama_error', 'Cannot connect to Ollama at ' . $host . '. Error: ' . $tags_response->get_error_message());
+        }
+        
+        $response_code = wp_remote_retrieve_response_code($tags_response);
+        if ($response_code !== 200) {
+            return new WP_Error('ollama_error', 'Ollama server returned status code: ' . $response_code);
         }
         $tags_body = wp_remote_retrieve_body($tags_response);
         $tags_data = json_decode($tags_body, true);
@@ -859,6 +881,13 @@ class LLM_Image_Alt_Tag_Suggester {
         }
 
         $body = wp_remote_retrieve_body($response);
+        $response_data = json_decode($body, true);
+        
+        if (isset($response_data['response'])) {
+            return $response_data['response'];
+        } elseif (isset($response_data['message']['content'])) {
+            return $response_data['message']['content'];
+        }
         
         return $body;
     }
@@ -1106,31 +1135,25 @@ class LLM_Image_Alt_Tag_Suggester {
     }
 
     private function update_image_attributes_in_content($content, $image_url, $alt_text, $title_text) {
-        // Use DOMDocument to parse and modify HTML safely
-        $dom = new DOMDocument();
-        // Suppress warnings for malformed HTML
-        libxml_use_internal_errors(true);
-        $dom->loadHTML(mb_convert_encoding($content, 'HTML-ENTITIES', 'UTF-8'), LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD);
-        libxml_clear_errors();
-
-        $xpath = new DOMXPath($dom);
-        $images = $xpath->query('//img');
-
-        foreach ($images as $img) {
-            $src = $img->getAttribute('src');
-            // Compare URLs, handling potential variations (e.g., protocol, query params)
-            if ($this->compare_urls($src, $image_url)) {
-                $img->setAttribute('alt', $alt_text);
-                $img->setAttribute('title', $title_text);
-                break; // Assuming one match is enough per image_url
-            }
-        }
-        // Get the modified HTML body content
-        $body_content = '';
-        foreach ($dom->getElementsByTagName('body')->item(0)->childNodes as $node) {
-            $body_content .= $dom->saveHTML($node);
-        }
-        return $body_content;
+        // Use simple string replacement to avoid DOM parsing issues
+        $image_url_basename = basename(parse_url($image_url, PHP_URL_PATH));
+        
+        // Pattern to match img tags containing this image
+        $pattern = '/<img([^>]*src=["\'][^"\']*' . preg_quote($image_url_basename, '/') . '[^"\']*["\'][^>]*)>/i';
+        
+        return preg_replace_callback($pattern, function($matches) use ($alt_text, $title_text) {
+            $img_tag = $matches[0];
+            $attributes = $matches[1];
+            
+            // Remove existing alt and title attributes
+            $attributes = preg_replace('/\s*alt=["\'][^"\']*["\']/i', '', $attributes);
+            $attributes = preg_replace('/\s*title=["\'][^"\']*["\']/i', '', $attributes);
+            
+            // Add new alt and title attributes
+            $new_attributes = $attributes . ' alt="' . esc_attr($alt_text) . '" title="' . esc_attr($title_text) . '"';
+            
+            return '<img' . $new_attributes . '>';
+        }, $content);
     }
 
     private function compare_urls($url1, $url2) {
@@ -1191,6 +1214,11 @@ class LLM_Image_Alt_Tag_Suggester {
                     continue; // Skip if no src or both alt/title are present
                 }
 
+                // Check if image is accessible before processing
+                if (!$this->is_image_accessible($src)) {
+                    continue; // Skip broken/inaccessible images
+                }
+
                 $image_hash = md5($src . $post->ID); // Unique hash for image + post combination
 
                 // Check if this image is already in our table for this post
@@ -1228,6 +1256,23 @@ class LLM_Image_Alt_Tag_Suggester {
             }
         }
         return $new_images_count;
+    }
+
+    /**
+     * Check if an image URL is accessible
+     */
+    private function is_image_accessible($image_url) {
+        $response = wp_remote_head($image_url, array(
+            'timeout' => 5,
+            'sslverify' => false
+        ));
+        
+        if (is_wp_error($response)) {
+            return false;
+        }
+        
+        $response_code = wp_remote_retrieve_response_code($response);
+        return $response_code === 200;
     }
 
     /**
