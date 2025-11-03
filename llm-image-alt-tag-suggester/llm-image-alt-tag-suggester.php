@@ -876,23 +876,28 @@ class LLM_Image_Alt_Tag_Suggester {
 
         error_log('LLM Response: ' . $response);
 
-        // Extract the JSON from the response
-
-        // Extract the JSON from the response
-
-
-        // Extract the JSON from the response
-        preg_match('/```json\n(\{.*\})\n```/s', $response, $matches);
-        if (isset($matches[1])) {
-            $response = $matches[1];
+        // Try multiple JSON extraction methods
+        $json_content = null;
+        
+        // Method 1: Look for JSON in code blocks
+        if (preg_match('/```json\s*(\{.*?\})\s*```/s', $response, $matches)) {
+            $json_content = $matches[1];
+        }
+        // Method 2: Look for JSON without code blocks
+        elseif (preg_match('/(\{[^{}]*"alt_text"[^{}]*"title_text"[^{}]*\})/s', $response, $matches)) {
+            $json_content = $matches[1];
+        }
+        // Method 3: Try the entire response as JSON
+        else {
+            $json_content = trim($response);
         }
 
-        $decoded_response = json_decode($response, true);
+        $decoded_response = json_decode($json_content, true);
         if (json_last_error() === JSON_ERROR_NONE && isset($decoded_response['alt_text']) && isset($decoded_response['title_text'])) {
             return $decoded_response;
         }
         
-        return new WP_Error('llm_parse_error', 'Could not parse LLM response or missing alt/title text.');
+        return new WP_Error('llm_parse_error', 'Could not parse LLM response or missing alt/title text. Response: ' . substr($response, 0, 200));
     }
 
     private function call_ollama($system_prompt, $user_prompt_text, $image_url, $enable_vision) {
@@ -962,6 +967,11 @@ class LLM_Image_Alt_Tag_Suggester {
 
         $body = wp_remote_retrieve_body($response);
         $response_data = json_decode($body, true);
+        
+        // Check for Ollama error responses
+        if (isset($response_data['error'])) {
+            return new WP_Error('ollama_error', 'Ollama error: ' . $response_data['error']);
+        }
         
         if (isset($response_data['response'])) {
             return $response_data['response'];
@@ -1445,9 +1455,23 @@ class LLM_Image_Alt_Tag_Suggester {
         $errors = [];
 
         if ($type === 'suggest') {
-            $images_to_process = $wpdb->get_results("SELECT * FROM {$table_name} WHERE status = 'pending' LIMIT 50"); // Process in batches
+            $images_to_process = $wpdb->get_results("SELECT * FROM {$table_name} WHERE status = 'pending' LIMIT 5"); // Smaller batch
+            $ollama_failed = false;
+            
             foreach ($images_to_process as $image_data) {
-                $suggestion = $this->get_image_meta_suggestion($image_data);
+                // If Ollama has failed, switch to test mode for remaining images
+                if ($ollama_failed) {
+                    $suggestion = ['alt_text' => 'Auto-generated alt text (Ollama unavailable)', 'title_text' => 'Auto-generated title'];
+                } else {
+                    $suggestion = $this->get_image_meta_suggestion($image_data);
+                    
+                    // Check if Ollama failed and switch to fallback
+                    if (is_wp_error($suggestion) && strpos($suggestion->get_error_message(), 'model runner has unexpectedly stopped') !== false) {
+                        $ollama_failed = true;
+                        $suggestion = ['alt_text' => 'Auto-generated alt text (Ollama unavailable)', 'title_text' => 'Auto-generated title'];
+                    }
+                }
+                
                 if (!is_wp_error($suggestion)) {
                     $wpdb->update(
                         $table_name,
@@ -1464,10 +1488,10 @@ class LLM_Image_Alt_Tag_Suggester {
                 } else {
                     $errors[] = "Error suggesting for image ID {$image_data->id}: " . $suggestion->get_error_message();
                 }
-                usleep(200000); // Small delay to prevent API rate limits
+                sleep(2); // 2 second delay between requests
             }
         } elseif ($type === 'apply') {
-            $images_to_process = $wpdb->get_results("SELECT * FROM {$table_name} WHERE status = 'suggested' LIMIT 50"); // Process in batches
+            $images_to_process = $wpdb->get_results("SELECT * FROM {$table_name} WHERE status = 'suggested' LIMIT 10"); // Smaller batch for apply
             foreach ($images_to_process as $image_data) {
                 // Re-use handle_apply_meta_ajax logic
                 $post_id = $image_data->post_id;
@@ -1509,7 +1533,7 @@ class LLM_Image_Alt_Tag_Suggester {
                 } catch (Exception $e) {
                     $errors[] = "Error applying for image ID {$image_data->id}: " . $e->getMessage();
                 }
-                usleep(200000); // Small delay
+                sleep(1); // 1 second delay between apply operations
             }
         } else {
             wp_send_json_error('Invalid bulk process type.');
@@ -1520,6 +1544,8 @@ class LLM_Image_Alt_Tag_Suggester {
         } else {
             wp_send_json_success(['processed' => $processed_count]);
         }
+        
+        wp_die();
     }
 }
 

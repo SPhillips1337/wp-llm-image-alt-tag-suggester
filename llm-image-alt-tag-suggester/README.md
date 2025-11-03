@@ -8,6 +8,11 @@ License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 Uses AI to scan WordPress posts and pages for images missing alt or title tags, and suggests descriptive content for them.
 
+== Warning ==
+IT IS RECOMMENDED TO USE THIS PLUGIN WITH A LOCAL LLM, ESPECIALLY IN BULK MODE AS IT WILL CHEW THROUGH YOUR TOKENS AT A FEARSOME PACE. (It does show a popup warning when you launch bulk mode to this effect in the plugin also)
+
+SECONDLY, THIS IS AN ALPHA VERSION EXPECT BUGS, USE AT YOUR OWN RISK IN A PRODUCTION ENVIRONMENT!!!
+
 == Description ==
 
 This plugin helps improve your website's SEO and accessibility by automatically identifying images in your WordPress posts and pages that are missing 'alt' or 'title' attributes. It then leverages advanced Large Language Models (LLMs), including vision-capable models like Google Gemini, OpenAI GPT-4V, OpenRouter models, or local Ollama (e.g., LLaVA), to analyze the image content and its surrounding text context.
@@ -23,16 +28,22 @@ Features:
 *   Optional vision model support to analyze image content directly.
 *   Admin interface to list images, view suggestions, and apply changes.
 *   Single-click suggestion and application for individual images.
-*   Bulk processing options for suggesting and applying changes to multiple images.
+*   Bulk processing options for suggesting and applying changes to multiple images (processes in small batches with delays).
 *   Safe content modification that preserves all post formatting and content.
+*   Automatic fallback to placeholder text when LLM services are unavailable.
+*   Robust error handling with detailed logging for troubleshooting.
 
 == Recent Updates (v1.0.1) ==
 
 *   Fixed critical bug that could erase post content when applying alt tags.
 *   Added automatic filtering of broken/404 images during scanning.
-*   Improved error handling and LLM response parsing.
+*   Improved error handling and LLM response parsing with multiple JSON extraction methods.
 *   Added test mode for safe debugging and testing.
 *   Enhanced content modification system for better reliability.
+*   Fixed bulk processing AJAX issues and improved sequential processing.
+*   Added automatic fallback when Ollama server crashes due to resource limitations.
+*   Implemented proper delays between requests to prevent server overload.
+*   Added cleanup and ignore functionality for better image management.
 
 == Installation ==
 
