@@ -33,6 +33,10 @@ class LLM_Image_Alt_Tag_Suggester {
         add_action( 'wp_ajax_liats_bulk_process', [ $this, 'handle_bulk_process_ajax' ] );
         // Handle scanning for images
         add_action( 'wp_ajax_liats_scan_images', [ $this, 'handle_scan_images_ajax' ] );
+        // Handle cleanup of broken images
+        add_action( 'wp_ajax_liats_cleanup_broken', [ $this, 'handle_cleanup_broken_ajax' ] );
+        // Handle ignoring images
+        add_action( 'wp_ajax_liats_ignore_image', [ $this, 'handle_ignore_image_ajax' ] );
     }
 
     /**
@@ -355,12 +359,12 @@ class LLM_Image_Alt_Tag_Suggester {
         $current_page = isset($_GET['paged']) ? max(1, intval($_GET['paged'])) : 1;
         $offset = ($current_page - 1) * $per_page;
 
-        // Get total items
-        $total_items = $wpdb->get_var("SELECT COUNT(id) FROM {$table_name}");
+        // Get total items (exclude applied and ignored)
+        $total_items = $wpdb->get_var("SELECT COUNT(id) FROM {$table_name} WHERE status NOT IN ('applied', 'ignored')");
         $total_pages = ceil($total_items / $per_page);
 
-        // Get items for current page
-        $results = $wpdb->get_results("SELECT * FROM {$table_name} ORDER BY created_at DESC LIMIT {$per_page} OFFSET {$offset}");
+        // Get items for current page (exclude applied and ignored)
+        $results = $wpdb->get_results("SELECT * FROM {$table_name} WHERE status NOT IN ('applied', 'ignored') ORDER BY created_at DESC LIMIT {$per_page} OFFSET {$offset}");
         ?>
         <div class="wrap">
             <h1>LLM Image Alt Tag Suggester</h1>
@@ -380,6 +384,7 @@ class LLM_Image_Alt_Tag_Suggester {
             <h2>Images without Alt/Title Tags</h2>
             <p>
                 <button id="liats-scan-images" class="button button-primary">Scan for Images Now</button>
+                <button id="liats-cleanup-broken" class="button">Clean Up Broken Images</button>
                 <span id="liats-scan-status" style="margin-left: 10px;"></span>
             </p>
 
@@ -441,6 +446,7 @@ class LLM_Image_Alt_Tag_Suggester {
                         <td>
                             <button class="button liats-suggest-btn" data-id="<?php echo esc_attr($row->id); ?>" <?php echo ($row->status == 'applied') ? 'disabled' : ''; ?>>Suggest</button>
                             <button class="button button-primary liats-apply-btn" data-id="<?php echo esc_attr($row->id); ?>" <?php echo ($row->status != 'suggested') ? 'disabled' : ''; ?>>Apply</button>
+                            <button class="button liats-ignore-btn" data-id="<?php echo esc_attr($row->id); ?>">Ignore</button>
                             <span class="spinner liats-row-spinner"></span>
                         </td>
                     </tr>
@@ -508,6 +514,41 @@ class LLM_Image_Alt_Tag_Suggester {
                 })
                 .finally(() => {
                     scanBtn.disabled = false;
+                });
+            });
+
+            // Cleanup Broken Images Button
+            document.getElementById('liats-cleanup-broken').addEventListener('click', function() {
+                const cleanupBtn = this;
+                const scanStatus = document.getElementById('liats-scan-status');
+                cleanupBtn.disabled = true;
+                scanStatus.textContent = 'Cleaning up broken images...';
+
+                fetch(ajaxurl, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                    body: new URLSearchParams({
+                        action: 'liats_cleanup_broken',
+                        nonce: nonce
+                    })
+                })
+                .then(response => response.json())
+                .then(data => {
+                    if (data.success) {
+                        scanStatus.textContent = `Cleanup complete! Removed ${data.data.removed_count} broken images.`;
+                        scanStatus.style.color = 'green';
+                        setTimeout(() => location.reload(), 2000);
+                    } else {
+                        scanStatus.textContent = 'Error: ' + data.data;
+                        scanStatus.style.color = 'red';
+                    }
+                })
+                .catch(error => {
+                    scanStatus.textContent = 'Network error: ' + error;
+                    scanStatus.style.color = 'red';
+                })
+                .finally(() => {
+                    cleanupBtn.disabled = false;
                 });
             });
 
@@ -613,6 +654,45 @@ class LLM_Image_Alt_Tag_Suggester {
                     })
                     .finally(() => {
                         spinner.style.display = 'none';
+                    });
+                });
+            });
+
+            // Ignore Button
+            document.querySelectorAll('.liats-ignore-btn').forEach(button => {
+                button.addEventListener('click', function() {
+                    const id = this.dataset.id;
+                    const row = document.getElementById(`liats-row-${id}`);
+                    const ignoreBtn = this;
+                    const spinner = row.querySelector('.liats-row-spinner');
+
+                    ignoreBtn.disabled = true;
+                    spinner.style.visibility = 'visible';
+
+                    fetch(ajaxurl, {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                        body: new URLSearchParams({
+                            action: 'liats_ignore_image',
+                            id: id,
+                            nonce: nonce
+                        })
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.success) {
+                            row.style.opacity = '0.5';
+                            setTimeout(() => row.remove(), 500);
+                        } else {
+                            alert('Error: ' + data.data);
+                        }
+                    })
+                    .catch(error => {
+                        alert('Network error: ' + error);
+                    })
+                    .finally(() => {
+                        spinner.style.visibility = 'hidden';
+                        ignoreBtn.disabled = false;
                     });
                 });
             });
@@ -1273,6 +1353,74 @@ class LLM_Image_Alt_Tag_Suggester {
         
         $response_code = wp_remote_retrieve_response_code($response);
         return $response_code === 200;
+    }
+
+    /**
+     * Handle cleanup of broken images
+     */
+    public function handle_cleanup_broken_ajax() {
+        check_ajax_referer('liats_ajax_nonce', 'nonce');
+
+        if ( ! current_user_can('manage_options') ) {
+            wp_send_json_error( 'Permission denied.', 403 );
+        }
+
+        $removed_count = $this->cleanup_broken_images();
+        wp_send_json_success(['removed_count' => $removed_count]);
+    }
+
+    /**
+     * Remove broken/inaccessible images from the database
+     */
+    private function cleanup_broken_images() {
+        global $wpdb;
+        $table_name = $wpdb->prefix . 'llm_image_meta_suggestions';
+        $removed_count = 0;
+
+        // Get all pending and suggested images
+        $images = $wpdb->get_results("SELECT id, image_url FROM {$table_name} WHERE status IN ('pending', 'suggested')");
+
+        foreach ($images as $image) {
+            if (!$this->is_image_accessible($image->image_url)) {
+                $wpdb->delete($table_name, ['id' => $image->id], ['%d']);
+                $removed_count++;
+            }
+        }
+
+        return $removed_count;
+    }
+
+    /**
+     * Handle ignoring an image
+     */
+    public function handle_ignore_image_ajax() {
+        check_ajax_referer('liats_ajax_nonce', 'nonce');
+
+        if ( ! current_user_can('manage_options') ) {
+            wp_send_json_error( 'Permission denied.', 403 );
+        }
+        
+        $id = isset($_POST['id']) ? intval($_POST['id']) : 0;
+        if ( empty($id) ) {
+            wp_send_json_error( 'Image ID is missing.', 400 );
+        }
+
+        global $wpdb;
+        $table_name = $wpdb->prefix . 'llm_image_meta_suggestions';
+        
+        $result = $wpdb->update(
+            $table_name,
+            ['status' => 'ignored'],
+            ['id' => $id],
+            ['%s'],
+            ['%d']
+        );
+
+        if ($result !== false) {
+            wp_send_json_success(['message' => 'Image ignored successfully!']);
+        } else {
+            wp_send_json_error('Failed to ignore image.');
+        }
     }
 
     /**
